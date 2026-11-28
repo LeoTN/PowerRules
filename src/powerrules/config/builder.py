@@ -7,6 +7,7 @@ from powerrules.commands.runner import FilesVerifier
 from powerrules.conditions.base import Condition
 from powerrules.conditions.command import CommandCondition
 from powerrules.conditions.datetime import DateTimeCondition, DateTimeRange, TimeRange
+from powerrules.conditions.hysteresis import HysteresisCondition
 from powerrules.conditions.matcher import StringMatcher
 from powerrules.conditions.operators import AndCondition, NotCondition, OrCondition
 from powerrules.conditions.process import ProcessCondition
@@ -18,6 +19,7 @@ from powerrules.config.models import (
     DateRangeConfiguration,
     DateTimeConditionConfiguration,
     DateTimeRangeConfiguration,
+    HysteresisConditionConfiguration,
     OutputMatchConfiguration,
     ProcessConditionConfiguration,
     RuleConfiguration,
@@ -164,6 +166,11 @@ class ConfigurationBuilder:
                 condition_configuration.command, rule_name
             )
 
+        if condition_configuration.hysteresis is not None:
+            return self._build_hysteresis_condition(
+                condition_configuration.hysteresis, rule_name
+            )
+
         raise ConfigurationError("Condition configuration does not contain a condition")
 
     def _build_process_condition(
@@ -284,6 +291,29 @@ class ConfigurationBuilder:
             stderr_matcher=self._build_output_matcher(configuration.stderr),
             trusted_files=self._resolve_trusted_files(configuration.trusted_files),
             files_verifier=self.condition_files_verifier,
+        )
+
+    def _build_hysteresis_condition(
+        self,
+        configuration: HysteresisConditionConfiguration,
+        rule_name: str,
+    ) -> HysteresisCondition:
+        """Build a hysteresis condition from its configuration.
+
+        Args:
+            configuration: Hysteresis condition configuration.
+            rule_name: Name of the rule the condition belongs to, passed to nested conditions which run commands.
+
+        Returns:
+            The executable hysteresis condition.
+        """
+        return HysteresisCondition(
+            clock_provider=self.clock_provider,
+            nested_condition=self._build_condition(
+                configuration.nested_condition, rule_name
+            ),
+            match_after=configuration.match_after,
+            unmatch_after=configuration.unmatch_after,
         )
 
     def _build_action(

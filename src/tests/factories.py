@@ -1163,6 +1163,31 @@ def make_trusted_files_rule_data(
     )
 
 
+def make_hysteresis_data(
+    nested_condition: dict[str, object],
+    *,
+    match_after: float | None = 10,
+    unmatch_after: float | None = None,
+) -> dict[str, object]:
+    """Create the raw data of a hysteresis condition around a nested condition.
+
+    Args:
+        nested_condition: Raw data of the nested condition.
+        match_after: Seconds until the condition matches.
+        unmatch_after: Seconds until the condition stops matching.
+
+    Returns:
+        The raw condition data, as it is passed to the validation of the configuration.
+    """
+    return {
+        "hysteresis": {
+            "match_after": match_after,
+            "unmatch_after": unmatch_after,
+            "nested_condition": nested_condition,
+        }
+    }
+
+
 def write_backup_script_policy(
     directory: Path,
     *,

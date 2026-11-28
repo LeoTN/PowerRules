@@ -543,6 +543,7 @@ class ConditionConfiguration(BaseModel):
     datetime: DateTimeConditionConfiguration | None = None
     window: WindowConditionConfiguration | None = None
     command: CommandConditionConfiguration | None = None
+    hysteresis: "HysteresisConditionConfiguration | None" = None
 
     @model_validator(mode="after")
     def validate_variant(self) -> "ConditionConfiguration":
@@ -556,12 +557,13 @@ class ConditionConfiguration(BaseModel):
                 self.datetime,
                 self.window,
                 self.command,
+                self.hysteresis,
             )
         )
 
         if configured_variants != 1:
             raise ValueError(
-                "A condition must define exactly one of 'and', 'or', 'not', 'process', 'datetime', 'window' or 'command'"
+                "A condition must define exactly one of 'and', 'or', 'not', 'process', 'datetime', 'window', 'command' or 'hysteresis'"
             )
 
         if self.and_conditions is not None and len(self.and_conditions) < 2:
@@ -573,11 +575,16 @@ class ConditionConfiguration(BaseModel):
         return self
 
     def _get_child_conditions(self) -> tuple["ConditionConfiguration", ...]:
-        """Return the direct child conditions of a logical condition, or an empty tuple for any other condition."""
+        """Return the direct child conditions of a logical or hysteresis condition, or an empty tuple for any other condition."""
         return (
             *(self.and_conditions or ()),
             *(self.or_conditions or ()),
             *((self.not_condition,) if self.not_condition is not None else ()),
+            *(
+                (self.hysteresis.nested_condition,)
+                if self.hysteresis is not None
+                else ()
+            ),
         )
 
     def get_trusted_files(self) -> tuple[Path, ...]:
@@ -605,6 +612,86 @@ class ConditionConfiguration(BaseModel):
         return self.command is not None or any(
             child.has_command_condition() for child in self._get_child_conditions()
         )
+
+    def has_skippable_hysteresis(self, *, always_evaluated: bool = True) -> bool:
+        """Return whether a hysteresis condition of the tree might be skipped.
+
+        A hysteresis condition keeps track of time between evaluations, so it has to be evaluated every time.
+        The first child of a condition is evaluated whenever the condition itself is evaluated,
+        all further children are skipped as soon as an earlier one decides the result of 'and' or 'or'.
+
+        Args:
+            always_evaluated: Whether this condition is evaluated on every evaluation of the policy.
+
+        Returns:
+            True if at least one hysteresis condition is not evaluated on every evaluation, otherwise False.
+        """
+        if self.hysteresis is not None and not always_evaluated:
+            return True
+
+        return any(
+            child.has_skippable_hysteresis(
+                always_evaluated=always_evaluated and index == 0
+            )
+            for index, child in enumerate(self._get_child_conditions())
+        )
+
+
+class HysteresisConditionConfiguration(BaseModel):
+    """Configuration for a hysteresis condition.
+
+    The condition matches once the nested condition has matched for 'match_after' seconds
+    and stops matching once the nested condition has not matched for 'unmatch_after' seconds.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    nested_condition: ConditionConfiguration
+    match_after: StrictInt | StrictFloat | None = None
+    unmatch_after: StrictInt | StrictFloat | None = None
+
+    @field_validator("match_after", "unmatch_after")
+    @classmethod
+    def validate_delay(cls, value: float | None, info: ValidationInfo) -> float | None:
+        """Validate that a configured delay is a non-negative finite value.
+
+        Args:
+            value: Configured delay in seconds, or None if not configured.
+            info: Validation information containing the name of the field.
+
+        Returns:
+            The validated delay.
+
+        Raises:
+            ValueError: If the delay is less than zero, infinite or NaN.
+        """
+        if value is None:
+            return None
+
+        # The chain also rejects NaN and an infinite delay would never switch the state
+        if not 0 <= value < math.inf:
+            raise ValueError(
+                f"'{info.field_name}' must be a non-negative finite value (omit it for no delay)"
+            )
+
+        return value
+
+    @model_validator(mode="after")
+    def validate_delays(self) -> "HysteresisConditionConfiguration":
+        """Validate that at least one delay is configured.
+
+        Returns:
+            The validated configuration.
+
+        Raises:
+            ValueError: If both 'match_after' and 'unmatch_after' are missing.
+        """
+        if self.match_after is None and self.unmatch_after is None:
+            raise ValueError(
+                "A hysteresis condition requires at least one criterion of 'match_after' or 'unmatch_after'"
+            )
+
+        return self
 
 
 class ActionConfiguration(CommandConfiguration):
@@ -658,6 +745,24 @@ class RuleConfiguration(BaseModel):
     enabled: StrictBool = True
     conditions: ConditionConfiguration
     actions: list[ActionConfiguration] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def validate_hysteresis_positions(self) -> "RuleConfiguration":
+        """Validate that no hysteresis condition of the rule might be skipped.
+
+        Returns:
+            The validated configuration.
+
+        Raises:
+            ValueError: If a hysteresis condition is not evaluated on every evaluation.
+        """
+        if self.conditions.has_skippable_hysteresis():
+            raise ValueError(
+                f"Rule '{self.name}' contains a 'hysteresis' condition that may be skipped. "
+                "Use it as the root condition, below 'not' or 'hysteresis', or as the first child of 'and' or 'or'."
+            )
+
+        return self
 
 
 class RuleSetConfiguration(BaseModel):
