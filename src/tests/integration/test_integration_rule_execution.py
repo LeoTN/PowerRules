@@ -13,11 +13,17 @@ from powerrules.engine.exceptions import (
     ConditionEvaluationError,
     ConditionEvaluationProviderNotAvailableError,
 )
+from powerrules.engine.models import Rule
 from powerrules.platform.command import SubprocessCommandProvider
 from powerrules.providers.command import CommandResult, Shell
-from tests.factories import build_rule_engine_from_policy, make_command_provider
+from tests.factories import (
+    build_rule_engine_from_policy,
+    make_clock_provider,
+    make_command_provider,
+)
 from tests.helpers import (
     BACKUP_SCRIPT_NAME,
+    DEFAULT_NOW_SATURDAY_NOON,
     SCRIPT_DIRECTORY_NAME,
     get_commands,
     posix_only,
@@ -1045,3 +1051,99 @@ rules:
 
     assert engine.evaluate().action_triggered is True
     assert (tmp_path / "marker.txt").read_text(encoding="utf-8") == "Real condition\n"
+
+
+#######################
+# Hysteresis conditions
+#######################
+
+HYSTERESIS_MATCH_AFTER_POLICY = """
+rules:
+  - name: "Idle for an hour"
+    conditions:
+      hysteresis:
+        match_after: 3600
+        nested_condition:
+          process:
+            name: "backup.exe"
+            exists: false
+    actions:
+      - run: "echo idle"
+"""
+
+HYSTERESIS_UNMATCH_AFTER_POLICY = """
+rules:
+  - name: "Night"
+    conditions:
+      hysteresis:
+        unmatch_after: 300
+        nested_condition:
+          datetime:
+            between:
+              start: "22"
+              end: "6"
+    actions:
+      - run: "echo night"
+"""
+
+
+def test_rule_execution_runs_commands_after_hysteresis_match_after(
+    tmp_path: Path,
+) -> None:
+    clock_provider = make_clock_provider(DEFAULT_NOW_SATURDAY_NOON)
+    command_provider = make_command_provider()
+    engine = build_rule_engine_from_policy(
+        tmp_path,
+        HYSTERESIS_MATCH_AFTER_POLICY,
+        clock_provider=clock_provider,
+        command_provider=command_provider,
+    )
+    results = []
+
+    for monotonic_time in (0, 3599, 3600):
+        clock_provider.monotonic.return_value = monotonic_time
+        results.append(engine.evaluate())
+
+    assert [result.action_triggered for result in results] == [False, False, True]
+    assert get_commands(command_provider) == ["echo idle"]
+
+
+# A short gap does not make the rule lose its match, so its commands are not run a second time
+def test_rule_execution_keeps_rule_matching_during_hysteresis_unmatch_after(
+    tmp_path: Path,
+) -> None:
+    clock_provider = make_clock_provider(DEFAULT_NOW_SATURDAY_NOON)
+    command_provider = make_command_provider()
+    engine = build_rule_engine_from_policy(
+        tmp_path,
+        HYSTERESIS_UNMATCH_AFTER_POLICY,
+        clock_provider=clock_provider,
+        command_provider=command_provider,
+    )
+    # Current time, monotonic time. The night lasts from 22:00 until 6:00, 12:00 is outside of it
+    steps = [
+        (datetime(2026, 8, 22, 23, 0), 0),
+        (datetime(2026, 8, 22, 12, 0), 100),
+        (datetime(2026, 8, 22, 23, 30), 200),
+        (datetime(2026, 8, 22, 12, 0), 300),
+        (datetime(2026, 8, 22, 12, 0), 600),
+    ]
+    previous_rule: Rule | None = None
+    outcomes = []
+
+    for now, monotonic_time in steps:
+        clock_provider.now.return_value = now
+        clock_provider.monotonic.return_value = monotonic_time
+        result = engine.evaluate(previous_matched_rule=previous_rule)
+        previous_rule = result.matched_rule
+        outcomes.append((result.matched_rule is not None, result.action_triggered))
+
+    # (matched, actions triggered), the hold ends 300 seconds after the last gap started
+    assert outcomes == [
+        (True, True),
+        (True, False),
+        (True, False),
+        (True, False),
+        (False, False),
+    ]
+    assert get_commands(command_provider) == ["echo night"]

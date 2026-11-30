@@ -22,6 +22,7 @@ from powerrules.commands.runner import CommandRunner
 from powerrules.conditions.base import Condition
 from powerrules.conditions.command import CommandCondition
 from powerrules.conditions.datetime import DateTimeCondition, Month, Weekday
+from powerrules.conditions.hysteresis import HysteresisCondition
 from powerrules.conditions.matcher import StringMatcher
 from powerrules.config.builder import ConfigurationBuilder
 from powerrules.config.loader import ConfigurationLoader
@@ -32,6 +33,7 @@ from powerrules.config.models import (
     DateRangeConfiguration,
     DateTimeConditionConfiguration,
     DateTimeRangeConfiguration,
+    HysteresisConditionConfiguration,
     MatchConfiguration,
     ProcessConditionConfiguration,
     RuleConfiguration,
@@ -435,19 +437,21 @@ def make_rule_engine_mock(
 ########################
 
 
-def make_clock_provider(now: datetime) -> Mock:
+def make_clock_provider(now: datetime, *, monotonic: float = 0.0) -> Mock:
     """Create a mocked clock provider.
 
-    The time can be changed later with "clock_provider.now.return_value".
+    The time can be changed later with "clock_provider.now.return_value" and "clock_provider.monotonic.return_value".
 
     Args:
         now: Value returned by "now()".
+        monotonic: Value returned by "monotonic()".
 
     Returns:
         A mock which only allows the interface of "ClockProvider".
     """
     clock_provider = create_autospec(ClockProvider, instance=True, spec_set=True)
     clock_provider.now.return_value = now
+    clock_provider.monotonic.return_value = monotonic
 
     return clock_provider
 
@@ -803,6 +807,35 @@ def make_command_condition_configuration(**fields: object) -> ConditionConfigura
     )
 
 
+def make_hysteresis_condition_configuration(
+    nested_condition: ConditionConfiguration | None = None,
+    *,
+    match_after: float | None = 10,
+    unmatch_after: float | None = None,
+) -> ConditionConfiguration:
+    """Create the configuration of a hysteresis condition.
+
+    Args:
+        nested_condition: Configuration of the nested condition. Defaults to a process condition.
+        match_after: Seconds the nested condition has to match before the condition matches.
+        unmatch_after: Seconds the nested condition has to not match before the condition stops matching.
+
+    Returns:
+        The configuration.
+    """
+    return ConditionConfiguration(
+        hysteresis=HysteresisConditionConfiguration(
+            nested_condition=(
+                nested_condition
+                if nested_condition is not None
+                else make_process_condition_configuration()
+            ),
+            match_after=match_after,
+            unmatch_after=unmatch_after,
+        )
+    )
+
+
 def make_rule_configuration(
     name: str = "Test rule",
     *,
@@ -989,11 +1022,38 @@ def build_command_condition(
     return rule.condition
 
 
+def build_hysteresis_condition(
+    conditions: ConditionConfiguration | None = None,
+    *,
+    builder: ConfigurationBuilder | None = None,
+) -> HysteresisCondition:
+    """Build a rule with a single hysteresis condition configuration and return its hysteresis condition.
+
+    Args:
+        conditions: Condition configuration. Defaults to a hysteresis condition.
+        builder: Builder which builds the rule. Defaults to a builder with mocked providers.
+
+    Returns:
+        The built hysteresis condition.
+    """
+    rule = build_rule(
+        conditions
+        if conditions is not None
+        else make_hysteresis_condition_configuration(),
+        builder=builder,
+    )
+
+    assert isinstance(rule.condition, HysteresisCondition)
+
+    return rule.condition
+
+
 def build_rule_engine_from_policy(
     directory: Path,
     policy: str,
     *,
     now: datetime = DEFAULT_NOW_SATURDAY_NOON,
+    clock_provider: ClockProvider | None = None,
     process_names: tuple[str, ...] = (),
     process_error: Exception | None = None,
     window_titles: tuple[str, ...] = (),
@@ -1006,6 +1066,7 @@ def build_rule_engine_from_policy(
         directory: Directory into which the policy is written. Commands run there by default.
         policy: YAML content of the policy.
         now: Time reported by the clock provider.
+        clock_provider: Provider for the time. Replaces the default one, "now" is ignored then.
         process_names: Names reported by the process provider.
         process_error: Error raised by the process provider.
         window_titles: Titles reported by the window provider.
@@ -1018,7 +1079,9 @@ def build_rule_engine_from_policy(
     policy_file = write_policy(directory, policy)
 
     rule_set = make_configuration_builder(
-        clock_provider=make_clock_provider(now),
+        clock_provider=(
+            clock_provider if clock_provider is not None else make_clock_provider(now)
+        ),
         process_provider=make_process_provider(process_names, error=process_error),
         window_provider=make_window_provider(window_titles, available=window_available),
         command_provider=command_provider,
