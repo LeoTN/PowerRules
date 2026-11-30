@@ -15,7 +15,8 @@ rules:
       # Portable: only datetime and "exists: false". Anything else needs content tabs (see below) or a note
       # Same names everywhere: firefox, vlc, scripts/my-check.sh (conditions), scripts/my-action.sh (actions)
       <condition>:
-        <options>
+        # Always use " for strings. Use ' only for values with backslashes (Windows paths)
+        "<options>"
     actions:
       # An echo, unless the page explains an option which needs something else
       # Scripts are started with a path (./my-check.sh, .\my-check.ps1) and listed in trusted_files

@@ -29,13 +29,14 @@ Every rule has exactly one `conditions` entry. To check several things, combine 
 
 ## Condition types
 
-| Condition                        | Matches when                                           | Notes                                |
-| -------------------------------- | ------------------------------------------------------ | ------------------------------------ |
-| [`process`](process.md)          | a process with the given name exists or does not exist |                                      |
-| [`window`](window.md)            | a window with the given title exists or does not exist | Availability depends on the platform |
-| [`datetime`](datetime.md)        | the current date, time, weekday or month fits          | Uses the local time of the computer  |
-| [`command`](command.md)          | the exit code and the output of a command fit          | Also runs with `--dry-run`           |
-| [`and`, `or`, `not`](logical.md) | the combination of other conditions fits               |                                      |
+| Condition                        | Matches when                                             | Notes                                 |
+| -------------------------------- | -------------------------------------------------------- | ------------------------------------- |
+| [`process`](process.md)          | a process with the given name exists or does not exist   |                                       |
+| [`window`](window.md)            | a window with the given title exists or does not exist   | Availability depends on the platform  |
+| [`datetime`](datetime.md)        | the current date, time, weekday or month fits            | Uses the local time of the computer   |
+| [`command`](command.md)          | the exit code and the output of a command fit            | Also runs with `--dry-run`            |
+| [`hysteresis`](hysteresis.md)    | another condition has matched or not matched for a while | Must be evaluated on every evaluation |
+| [`and`, `or`, `not`](logical.md) | the combination of other conditions fits                 |                                       |
 
 `process`, `window` and `command` compare text with [match types](../reference/match_types.md): exact, regular expression or contains.
 

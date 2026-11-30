@@ -25,6 +25,7 @@ nav = [
     { "Window" = "conditions/window.md" },
     { "Datetime" = "conditions/datetime.md" },
     { "Command" = "conditions/command.md" },
+    { "Hysteresis" = "conditions/hysteresis.md" },
     { "Logical" = "conditions/logical.md" },
   ] },
   { "Actions" = "actions.md" },
@@ -48,6 +49,9 @@ features = [
 
 [project.extra.version]
 provider = "mike"
+
+[project.extra.status]
+new = "Recently added"
 
 # https://zensical.org/docs/setup/colors/?h=dark+mode#automatic-light-dark-mode
 # Palette toggle for automatic mode

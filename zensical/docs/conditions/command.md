@@ -10,7 +10,7 @@
 
     ``` yaml
     rules:
-      # Match if the script exits with 0 or 2 and prints "successful" (case-sensitive)
+      # Match if the script exits with 0 or 2 and prints "successful" (case-insensitive)
       - name: "Check is successful"
         conditions:
           command:
@@ -21,6 +21,7 @@
               value: "successful"
               match:
                 type: contains
+                case_sensitive: false
             trusted_files:
               - scripts/my-check.ps1 # Relative to the policy file (not to working_directory)
         actions:

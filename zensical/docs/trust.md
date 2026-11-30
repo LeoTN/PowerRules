@@ -22,13 +22,25 @@ pwru trust prune
 
 Scripts and other files which commands depend on are not detected automatically. List them in `trusted_files`:
 
-``` yaml
-actions:
-  - run: "./my-action.sh"
-    working_directory: scripts
-    trusted_files:
-      - scripts/my-action.sh # Relative to the policy file (not to working_directory)
-```
+=== "Windows"
+
+    ``` yaml
+    actions:
+      - run: './my-action.ps1'
+        working_directory: scripts
+        trusted_files:
+          - scripts/my-action.ps1 # Relative to the policy file (not to working_directory)
+    ```
+
+=== "Linux & macOS"
+
+    ``` yaml
+    actions:
+      - run: "./my-action.sh"
+        working_directory: scripts
+        trusted_files:
+          - scripts/my-action.sh # Relative to the policy file (not to working_directory)
+    ```
 
 ## Options
 
