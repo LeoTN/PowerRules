@@ -137,6 +137,17 @@
                             "description": "Condition based on the result of a command."
                         }
                     }
+                },
+                {
+                    "required": [
+                        "hysteresis"
+                    ],
+                    "properties": {
+                        "hysteresis": {
+                            "$ref": "#/$defs/hysteresisCondition",
+                            "description": "Condition which delays the result of another condition."
+                        }
+                    }
                 }
             ],
             "unevaluatedProperties": false
@@ -439,6 +450,48 @@
                 }
             ],
             "unevaluatedProperties": false
+        },
+        "hysteresisCondition": {
+            "type": "object",
+            "description": "Matches after the nested condition has matched for 'match_after' seconds and stops matching after it has not matched for 'unmatch_after' seconds. It has to be evaluated on every evaluation, so it is only allowed at the root, below 'not' or 'hysteresis' or as the first entry of 'and' or 'or'.",
+            "additionalProperties": false,
+            "required": [
+                "nested_condition"
+            ],
+            "anyOf": [
+                {
+                    "required": [
+                        "match_after"
+                    ]
+                },
+                {
+                    "required": [
+                        "unmatch_after"
+                    ]
+                }
+            ],
+            "properties": {
+                "nested_condition": {
+                    "$ref": "#/$defs/condition",
+                    "description": "Condition whose result is delayed."
+                },
+                "match_after": {
+                    "type": [
+                        "number",
+                        "null"
+                    ],
+                    "minimum": 0,
+                    "description": "Seconds the nested condition has to match before this condition matches."
+                },
+                "unmatch_after": {
+                    "type": [
+                        "number",
+                        "null"
+                    ],
+                    "minimum": 0,
+                    "description": "Seconds the nested condition has to not match before this condition stops matching."
+                }
+            }
         },
         "action": {
             "type": "object",

@@ -14,6 +14,7 @@ from powerrules.config.models import (
     DateRangeConfiguration,
     DateTimeConditionConfiguration,
     DateTimeRangeConfiguration,
+    HysteresisConditionConfiguration,
     OutputMatchConfiguration,
     RuleConfiguration,
     RuleSetConfiguration,
@@ -22,6 +23,7 @@ from powerrules.config.models import (
 from powerrules.providers.command import Shell
 from tests.factories import (
     make_action_configuration,
+    make_hysteresis_data,
     make_rule_data,
     make_trusted_files_rule_data,
 )
@@ -1422,7 +1424,7 @@ def test_condition_configuration_rejects_command_combined_with_other_variant() -
 
 
 def test_condition_configuration_names_command_as_variant_in_error() -> None:
-    with pytest.raises(ValidationError, match="or 'command'"):
+    with pytest.raises(ValidationError, match="'command'"):
         ConditionConfiguration.model_validate({})
 
 
@@ -1464,7 +1466,9 @@ def test_condition_configuration_without_command_condition_has_no_trusted_files(
     assert condition.get_trusted_files() == ()
 
 
-PROCESS_CONDITION_DATA = {"process": {"name": "backup.exe", "exists": False}}
+PROCESS_CONDITION_DATA: dict[str, object] = {
+    "process": {"name": "backup.exe", "exists": False}
+}
 
 
 @pytest.mark.parametrize(
@@ -1561,3 +1565,266 @@ def test_rule_set_detects_command_conditions(
     configuration = RuleSetConfiguration.model_validate({"rules": rules})
 
     assert configuration.has_command_condition() is expected
+
+
+############################
+# Hysteresis condition tests
+############################
+
+COMMAND_CONDITION_DATA = {"command": {"run": "check", "trusted_files": ["a.sh"]}}
+HYSTERESIS_DATA = make_hysteresis_data(PROCESS_CONDITION_DATA)
+
+# Trees in which every hysteresis condition is evaluated on every evaluation
+VALID_HYSTERESIS_TREES = [
+    pytest.param(HYSTERESIS_DATA, id="root"),
+    pytest.param({"not": HYSTERESIS_DATA}, id="below-not"),
+    pytest.param({"and": [HYSTERESIS_DATA, PROCESS_CONDITION_DATA]}, id="first-of-and"),
+    pytest.param({"or": [HYSTERESIS_DATA, PROCESS_CONDITION_DATA]}, id="first-of-or"),
+    pytest.param(
+        {
+            "and": [
+                {"and": [HYSTERESIS_DATA, PROCESS_CONDITION_DATA]},
+                PROCESS_CONDITION_DATA,
+            ]
+        },
+        id="first-of-first",
+    ),
+    pytest.param(make_hysteresis_data(HYSTERESIS_DATA), id="below-hysteresis"),
+    pytest.param(
+        make_hysteresis_data({"and": [HYSTERESIS_DATA, PROCESS_CONDITION_DATA]}),
+        id="first-of-and-below-hysteresis",
+    ),
+]
+
+# Trees in which a hysteresis condition may be skipped by 'and' or 'or'
+SKIPPABLE_HYSTERESIS_TREES = [
+    pytest.param(
+        {"and": [PROCESS_CONDITION_DATA, HYSTERESIS_DATA]}, id="second-of-and"
+    ),
+    pytest.param({"or": [PROCESS_CONDITION_DATA, HYSTERESIS_DATA]}, id="second-of-or"),
+    pytest.param(
+        {"and": [PROCESS_CONDITION_DATA, PROCESS_CONDITION_DATA, HYSTERESIS_DATA]},
+        id="third-of-and",
+    ),
+    pytest.param(
+        {"and": [PROCESS_CONDITION_DATA, {"not": HYSTERESIS_DATA}]},
+        id="below-not-at-second-position",
+    ),
+    pytest.param(
+        {
+            "and": [
+                PROCESS_CONDITION_DATA,
+                {"and": [HYSTERESIS_DATA, PROCESS_CONDITION_DATA]},
+            ]
+        },
+        id="first-of-second",
+    ),
+    pytest.param(
+        make_hysteresis_data({"and": [PROCESS_CONDITION_DATA, HYSTERESIS_DATA]}),
+        id="second-of-and-below-hysteresis",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("match_after", "unmatch_after"),
+    [(10, None), (None, 5), (10, 5), (1.5, None), (0, None), (0, 0)],
+)
+def test_hysteresis_configuration_accepts_delays(
+    match_after: float | None, unmatch_after: float | None
+) -> None:
+    configuration = HysteresisConditionConfiguration.model_validate(
+        {
+            "match_after": match_after,
+            "unmatch_after": unmatch_after,
+            "nested_condition": PROCESS_CONDITION_DATA,
+        }
+    )
+
+    assert configuration.match_after == match_after
+    assert configuration.unmatch_after == unmatch_after
+    assert configuration.nested_condition.process is not None
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {},
+        {"match_after": None, "unmatch_after": None},
+    ],
+)
+def test_hysteresis_configuration_requires_at_least_one_delay(
+    data: dict[str, object],
+) -> None:
+    with pytest.raises(ValidationError, match="at least one"):
+        HysteresisConditionConfiguration.model_validate(
+            {**data, "nested_condition": PROCESS_CONDITION_DATA}
+        )
+
+
+@pytest.mark.parametrize("field", ["match_after", "unmatch_after"])
+@pytest.mark.parametrize("value", [-1, -0.5, float("nan"), float("inf"), float("-inf")])
+def test_hysteresis_configuration_rejects_invalid_delay(
+    field: str, value: float
+) -> None:
+    with pytest.raises(ValidationError, match="non-negative finite"):
+        HysteresisConditionConfiguration.model_validate(
+            {field: value, "nested_condition": PROCESS_CONDITION_DATA}
+        )
+
+
+@pytest.mark.parametrize("field", ["match_after", "unmatch_after"])
+@pytest.mark.parametrize("value", ["10", [10]])
+def test_hysteresis_configuration_rejects_non_numeric_delay(
+    field: str, value: object
+) -> None:
+    with pytest.raises(ValidationError):
+        HysteresisConditionConfiguration.model_validate(
+            {field: value, "nested_condition": PROCESS_CONDITION_DATA}
+        )
+
+
+def test_hysteresis_configuration_requires_nested_condition() -> None:
+    with pytest.raises(ValidationError, match="Field required"):
+        HysteresisConditionConfiguration.model_validate({"match_after": 10})
+
+
+def test_hysteresis_configuration_validates_nested_condition() -> None:
+    with pytest.raises(ValidationError, match="must define exactly one of"):
+        HysteresisConditionConfiguration.model_validate(
+            {"match_after": 10, "nested_condition": {}}
+        )
+
+
+def test_hysteresis_configuration_rejects_unknown_field() -> None:
+    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+        HysteresisConditionConfiguration.model_validate(
+            {
+                "match_after": 10,
+                "nested_condition": PROCESS_CONDITION_DATA,
+                "unknown": True,
+            }
+        )
+
+
+def test_condition_configuration_accepts_hysteresis_condition() -> None:
+    condition = ConditionConfiguration.model_validate(
+        make_hysteresis_data(PROCESS_CONDITION_DATA, match_after=10, unmatch_after=5)
+    )
+
+    assert condition.hysteresis is not None
+    assert condition.hysteresis.match_after == 10
+    assert condition.hysteresis.unmatch_after == 5
+
+
+def test_condition_configuration_rejects_hysteresis_combined_with_other_variant() -> (
+    None
+):
+    with pytest.raises(ValidationError, match="must define exactly one of"):
+        ConditionConfiguration.model_validate(
+            {**HYSTERESIS_DATA, **PROCESS_CONDITION_DATA}
+        )
+
+
+def test_condition_configuration_names_hysteresis_as_variant_in_error() -> None:
+    with pytest.raises(ValidationError, match="'hysteresis'"):
+        ConditionConfiguration.model_validate({})
+
+
+# The nested condition has to be part of the tree, otherwise its trust checks would be skipped
+def test_condition_configuration_returns_trusted_files_below_hysteresis() -> None:
+    condition = ConditionConfiguration.model_validate(
+        make_hysteresis_data({"and": [COMMAND_CONDITION_DATA, PROCESS_CONDITION_DATA]})
+    )
+
+    assert condition.get_trusted_files() == (Path("a.sh"),)
+
+
+@pytest.mark.parametrize(
+    ("nested_condition", "expected"),
+    [
+        (COMMAND_CONDITION_DATA, True),
+        ({"not": COMMAND_CONDITION_DATA}, True),
+        (PROCESS_CONDITION_DATA, False),
+    ],
+)
+def test_condition_configuration_detects_command_conditions_below_hysteresis(
+    nested_condition: dict[str, object], expected: bool
+) -> None:
+    condition = ConditionConfiguration.model_validate(
+        make_hysteresis_data(nested_condition)
+    )
+
+    assert condition.has_command_condition() is expected
+
+
+###################################
+# Position of hysteresis conditions
+###################################
+
+
+@pytest.mark.parametrize("data", VALID_HYSTERESIS_TREES)
+def test_condition_configuration_finds_no_skippable_hysteresis(
+    data: dict[str, object],
+) -> None:
+    assert (
+        ConditionConfiguration.model_validate(data).has_skippable_hysteresis() is False
+    )
+
+
+@pytest.mark.parametrize("data", SKIPPABLE_HYSTERESIS_TREES)
+def test_condition_configuration_finds_skippable_hysteresis(
+    data: dict[str, object],
+) -> None:
+    assert (
+        ConditionConfiguration.model_validate(data).has_skippable_hysteresis() is True
+    )
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        PROCESS_CONDITION_DATA,
+        {"and": [PROCESS_CONDITION_DATA, PROCESS_CONDITION_DATA]},
+    ],
+)
+def test_condition_configuration_without_hysteresis_has_nothing_to_skip(
+    data: dict[str, object],
+) -> None:
+    assert (
+        ConditionConfiguration.model_validate(data).has_skippable_hysteresis() is False
+    )
+
+
+def test_condition_configuration_treats_root_as_skippable_if_it_is_not_always_evaluated() -> (
+    None
+):
+    condition = ConditionConfiguration.model_validate(HYSTERESIS_DATA)
+
+    assert condition.has_skippable_hysteresis(always_evaluated=False) is True
+
+
+@pytest.mark.parametrize("data", VALID_HYSTERESIS_TREES)
+def test_rule_configuration_accepts_hysteresis_conditions_which_are_always_evaluated(
+    data: dict[str, object],
+) -> None:
+    RuleConfiguration.model_validate(make_rule_data(conditions=data))
+
+
+@pytest.mark.parametrize("data", SKIPPABLE_HYSTERESIS_TREES)
+def test_rule_configuration_rejects_hysteresis_conditions_which_might_be_skipped(
+    data: dict[str, object],
+) -> None:
+    with pytest.raises(ValidationError, match="may be skipped"):
+        RuleConfiguration.model_validate(make_rule_data(conditions=data))
+
+
+# Disabled rules are validated as well, just like their trusted files are checked
+def test_rule_configuration_rejects_skippable_hysteresis_in_disabled_rule() -> None:
+    with pytest.raises(ValidationError, match="may be skipped"):
+        RuleConfiguration.model_validate(
+            make_rule_data(
+                enabled=False,
+                conditions={"and": [PROCESS_CONDITION_DATA, HYSTERESIS_DATA]},
+            )
+        )

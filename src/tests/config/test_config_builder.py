@@ -12,6 +12,7 @@ from powerrules.conditions.datetime import (
     TimeRange,
     Weekday,
 )
+from powerrules.conditions.hysteresis import HysteresisCondition
 from powerrules.conditions.matcher import MatchType
 from powerrules.conditions.operators import AndCondition, NotCondition, OrCondition
 from powerrules.conditions.process import ProcessCondition
@@ -32,6 +33,7 @@ from tests.factories import (
     build_command_action,
     build_command_condition,
     build_datetime_condition,
+    build_hysteresis_condition,
     build_rule,
     make_action_configuration,
     make_clock_provider,
@@ -40,6 +42,7 @@ from tests.factories import (
     make_configuration_builder,
     make_datetime_condition_configuration,
     make_files_verifier,
+    make_hysteresis_condition_configuration,
     make_process_condition_configuration,
     make_process_provider,
     make_rule_configuration,
@@ -755,3 +758,103 @@ def test_builder_builds_actions_without_output_matchers_by_default() -> None:
 
     assert action.stdout_matcher is None
     assert action.stderr_matcher is None
+
+
+############################
+# Hysteresis condition tests
+############################
+
+
+@pytest.mark.parametrize(
+    ("match_after", "unmatch_after"),
+    [(10, None), (None, 5), (10, 5)],
+)
+def test_builder_builds_hysteresis_condition(
+    match_after: float | None,
+    unmatch_after: float | None,
+) -> None:
+    clock_provider = make_clock_provider(DEFAULT_NOW_SATURDAY_NOON)
+
+    condition = build_hysteresis_condition(
+        make_hysteresis_condition_configuration(
+            match_after=match_after, unmatch_after=unmatch_after
+        ),
+        builder=make_configuration_builder(clock_provider=clock_provider),
+    )
+
+    assert condition.clock_provider is clock_provider
+    assert condition.match_after == match_after
+    assert condition.unmatch_after == unmatch_after
+    assert isinstance(condition.nested_condition, ProcessCondition)
+
+
+def test_builder_builds_logical_condition_within_hysteresis_condition() -> None:
+    condition = build_hysteresis_condition(
+        make_hysteresis_condition_configuration(
+            ConditionConfiguration(
+                and_conditions=[
+                    make_process_condition_configuration(
+                        name="backup.exe", exists=False
+                    ),
+                    make_datetime_condition_configuration(weekday=[Weekday.SATURDAY]),
+                ]
+            )
+        )
+    )
+
+    assert isinstance(condition.nested_condition, AndCondition)
+
+
+def test_builder_builds_hysteresis_condition_within_logical_conditions() -> None:
+    rule = build_rule(
+        ConditionConfiguration(
+            and_conditions=[
+                make_hysteresis_condition_configuration(),
+                make_process_condition_configuration(name="backup.exe", exists=False),
+            ]
+        )
+    )
+
+    assert isinstance(rule.condition, AndCondition)
+    assert isinstance(rule.condition.conditions[0], HysteresisCondition)
+
+
+# The nested condition has to be built like any other, otherwise its trust checks would be skipped
+def test_builder_passes_rule_name_and_condition_files_verifier_to_nested_command_condition() -> (
+    None
+):
+    condition_files_verifier = make_files_verifier()
+
+    condition = build_hysteresis_condition(
+        make_hysteresis_condition_configuration(
+            make_command_condition_configuration(trusted_files=["a.sh"])
+        ),
+        builder=make_configuration_builder(
+            condition_files_verifier=condition_files_verifier
+        ),
+    )
+
+    nested_condition = condition.nested_condition
+
+    assert isinstance(nested_condition, CommandCondition)
+    assert nested_condition.rule_name == "Test rule"
+    assert nested_condition.runner.files_verifier is condition_files_verifier
+
+
+def test_builder_builds_executable_hysteresis_condition() -> None:
+    clock_provider = make_clock_provider(DEFAULT_NOW_SATURDAY_NOON)
+    clock_provider.monotonic.side_effect = [0, 10]
+
+    condition = build_hysteresis_condition(
+        make_hysteresis_condition_configuration(
+            make_process_condition_configuration(name="backup.exe", exists=True),
+            match_after=10,
+        ),
+        builder=make_configuration_builder(
+            clock_provider=clock_provider,
+            process_provider=make_process_provider(["backup.exe"]),
+        ),
+    )
+
+    assert condition.evaluate() is False
+    assert condition.evaluate() is True
